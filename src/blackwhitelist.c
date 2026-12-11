@@ -5,7 +5,16 @@
  * Domain records are added from a text file, where every
  * domain is separated with a new line.
  */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <stddef.h>
+#define FALSE 0
+#define TRUE 1
+#endif
 #include <stdio.h>
 #include "goodbyedpi.h"
 #include "utils/uthash.h"
