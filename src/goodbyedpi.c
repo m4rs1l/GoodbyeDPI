@@ -20,13 +20,16 @@
 #include "ttltrack.h"
 #include "blackwhitelist.h"
 #include "fakepackets.h"
+#include "profile.h"
+#include "instance.h"
+#include "doctor.h"
 
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
 
 #define GOODBYEDPI_VERSION "v0.2.3rc3"
 
-#define die() do { sleep(20); exit(EXIT_FAILURE); } while (0)
+#define die() do { fflush(stdout); exit(EXIT_FAILURE); } while (0)
 
 #define MAX_FILTERS 4
 
@@ -149,7 +152,8 @@ enum ERROR_CODE{
 };
 
 static int running_from_service = 0;
-static int exiting = 0;
+static volatile sig_atomic_t exiting = 0;
+static volatile sig_atomic_t resume_reopen = 0;
 static HANDLE filters[MAX_FILTERS];
 static int filter_num = 0;
 static const char http10_redirect_302[] = "HTTP/1.0 302 ";
@@ -192,6 +196,8 @@ static struct option long_options[] = {
     {"fake-with-sni", required_argument, 0,  '}' },
     {"fake-gen",    required_argument, 0,  'j' },
     {"fake-resend", required_argument, 0,  't' },
+    {"profile",     required_argument, 0,  '^' },
+    {"instance-name", required_argument, 0,  '~' },
     {"debug-exit",  optional_argument, 0,  'x' },
     {0,             0,                 0,   0  }
 };
@@ -351,7 +357,7 @@ static HANDLE init(char *filter, UINT64 flags) {
 }
 
 static int deinit(HANDLE handle) {
-    if (handle) {
+    if (handle && handle != INVALID_HANDLE_VALUE) {
         WinDivertShutdown(handle, WINDIVERT_SHUTDOWN_BOTH);
         WinDivertClose(handle);
         return TRUE;
@@ -362,13 +368,43 @@ static int deinit(HANDLE handle) {
 void deinit_all() {
     for (int i = 0; i < filter_num; i++) {
         deinit(filters[i]);
+        filters[i] = NULL;
     }
 }
 
-static void sigint_handler(int sig __attribute__((unused))) {
-    exiting = 1;
+void filters_invalidate(void) {
+    /* Called on resume from sleep: the driver handles may be stale.
+     * Shutting the filters down wakes the blocked receive loop, which
+     * then reopens them. */
+    resume_reopen = 1;
     deinit_all();
-    exit(EXIT_SUCCESS);
+}
+
+void request_shutdown(void) {
+    exiting = 1;
+    /* WinDivertShutdown wakes a blocked WinDivertRecv so the main loop
+     * can leave cleanly instead of the process being killed. */
+    deinit_all();
+}
+
+static void sigint_handler(int sig __attribute__((unused))) {
+    /* Flag the shutdown only. Calling exit() from a signal handler is
+     * not safe; the receive loop wakes up and returns from main(). */
+    request_shutdown();
+}
+
+static BOOL WINAPI console_ctrl_handler(DWORD ctrl_type) {
+    switch (ctrl_type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        request_shutdown();
+        return TRUE;
+    default:
+        return FALSE;
+    }
 }
 
 static void mix_case(char *pktdata, unsigned int pktlen) {
@@ -577,6 +613,45 @@ static void send_native_fragment(HANDLE w_filter, WINDIVERT_ADDRESS addr,
     //printf("Sent native fragment of %d size (step%d)\n", packetLen, step);
 }
 
+static int open_filters(int do_passivedpi_flag, int do_block_quic_flag,
+                        char *passive_str, char *main_str, HANDLE *w_filter_out)
+{
+    int i;
+
+    filter_num = 0;
+    if (do_passivedpi_flag) {
+        /* IPv4 only filter for inbound RST packets with ID [0x0; 0xF] */
+        filters[filter_num] = init(passive_str, WINDIVERT_FLAG_DROP);
+        if (filters[filter_num] == NULL)
+            return -1;
+        filter_num++;
+    }
+
+    if (do_block_quic_flag) {
+        filters[filter_num] = init(
+            FILTER_PASSIVE_BLOCK_QUIC,
+            WINDIVERT_FLAG_DROP);
+        if (filters[filter_num] == NULL)
+            return -1;
+        filter_num++;
+    }
+
+    /*
+     * IPv4 & IPv6 filter for inbound HTTP redirection packets and
+     * active DPI circumvention
+     */
+    filters[filter_num] = init(main_str, 0);
+
+    *w_filter_out = filters[filter_num];
+    filter_num++;
+
+    for (i = 0; i < filter_num; i++) {
+        if (filters[i] == NULL)
+            return -1;
+    }
+    return 0;
+}
+
 int main(int argc, char *argv[]) {
     static enum packet_type_e {
         unknown,
@@ -618,6 +693,10 @@ int main(int argc, char *argv[]) {
         do_wrong_chksum = 0,
         do_wrong_seq = 0,
         do_native_frag = 0, do_reverse_frag = 0;
+    int profile = PROFILE_NONE;
+    char instance_name[INSTANCE_NAME_MAX + 1];
+    HANDLE instance_handle = NULL;
+    int reopen_failures = 0;
     unsigned int http_fragment_size = 0;
     unsigned int https_fragment_size = 0;
     unsigned int current_fragment_size = 0;
@@ -640,8 +719,34 @@ int main(int argc, char *argv[]) {
     char *hdr_name_addr = NULL, *hdr_value_addr = NULL;
     unsigned int hdr_value_len;
 
-    // Make sure to search DLLs only in safe path, not in current working dir.
-    SetDllDirectory("");
+    /* --doctor and --unload-driver run before service registration and
+     * finish immediately; neither opens a packet filter. */
+    instance_sanitize_name(NULL, instance_name, sizeof(instance_name));
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--doctor") == 0)
+            return doctor_run(instance_name);
+        if (strcmp(argv[i], "--unload-driver") == 0)
+            return driver_unload(instance_name);
+        if (strcmp(argv[i], "--instance-name") == 0 && i + 1 < argc)
+            instance_sanitize_name(argv[++i], instance_name, sizeof(instance_name));
+    }
+
+    /* Search DLLs only next to the executable, never in the current
+     * working directory. WinDivert loads its .sys driver from the
+     * directory of WinDivert.dll, so keeping the search in the exe
+     * directory keeps exe, dll and sys together as a bundle. */
+    {
+        char exe_path[MAX_PATH];
+        char *slash = NULL;
+        DWORD plen = GetModuleFileNameA(NULL, exe_path, sizeof(exe_path));
+        if (plen > 0 && plen < sizeof(exe_path) &&
+            (slash = strrchr(exe_path, '\\')) != NULL) {
+            *slash = '\0';
+            SetDllDirectoryA(exe_path);
+        } else {
+            SetDllDirectoryA("");
+        }
+    }
     SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT);
 
     if (!running_from_service) {
@@ -662,6 +767,23 @@ int main(int argc, char *argv[]) {
         running_from_service = 0;
     }
 
+    {
+        int already_running = FALSE;
+        instance_handle = instance_acquire(instance_name, &already_running);
+        if (!instance_handle) {
+            printf("Could not create the instance lock (error %lu).\n",
+                   (unsigned long)GetLastError());
+            return 1;
+        }
+        if (already_running) {
+            printf("GoodbyeDPI instance '%s' is already running. "
+                   "Stop it first, or use --instance-name for a second instance.\n",
+                   instance_name);
+            instance_release(instance_handle);
+            return 1;
+        }
+    }
+
     if (filter_string == NULL)
         filter_string = strdup(FILTER_STRING_TEMPLATE);
     if (filter_passive_string == NULL)
@@ -674,16 +796,9 @@ int main(int argc, char *argv[]) {
     );
 
     if (argc == 1) {
-        /* enable mode -9 by default */
-        do_fragment_http = do_fragment_https = 1;
-        do_reverse_frag = do_native_frag = 1;
-        http_fragment_size = https_fragment_size = 2;
-        do_fragment_http_persistent = do_fragment_http_persistent_nowait = 1;
-        do_fake_packet = 1;
-        do_wrong_chksum = 1;
-        do_wrong_seq = 1;
-        do_block_quic = 1;
-        max_payload_size = 1200;
+        /* Gentle default. The previous aggressive behavior is still
+         * available as --profile aggressive (the old mode -9 default). */
+        profile = PROFILE_SAFE;
     }
 
     while ((opt = getopt_long(argc, argv, "123456789pqrsaf:e:mwk:n", long_options, NULL)) != -1) {
@@ -968,6 +1083,17 @@ int main(int argc, char *argv[]) {
                 else if (fakes_resend > 100)
                     puts("WARNING: fake-resend value is a little too high, don't you think?");
                 break;
+            case '^': // --profile
+                profile = profile_parse(optarg);
+                if (profile == PROFILE_NONE) {
+                    printf("Unknown profile '%s'. Use safe, balanced or aggressive.\n",
+                           optarg ? optarg : "");
+                    exit(ERROR_DEFAULT);
+                }
+                break;
+            case '~': // --instance-name
+                instance_sanitize_name(optarg, instance_name, sizeof(instance_name));
+                break;
             case 'x': // --debug-exit
                 debug_exit = true;
                 break;
@@ -1032,6 +1158,11 @@ int main(int argc, char *argv[]) {
                 "                          (like file transfers) in already established sessions.\n"
                 "                          May skip some huge HTTP requests from being processed.\n"
                 "                          Default (if set): --max-payload 1200.\n"
+                " --profile safe|balanced|aggressive  named preset (safe is the default with no arguments)\n"
+                " --instance-name <name>  lock name for this instance (default GoodbyeDPI); allows a second\n"
+                "                          instance with different settings under a different name\n"
+                " --doctor                read-only system check (driver files, services, flags); changes nothing\n"
+                " --unload-driver         stop and delete the WinDivert driver services (run when no instance runs)\n"
                 "\n");
                 puts("LEGACY modesets:\n"
                 " -1          -p -r -s -f 2 -k 2 -n -e 2 (most compatible mode)\n"
@@ -1044,11 +1175,44 @@ int main(int argc, char *argv[]) {
                 " -6          -f 2 -e 2 --wrong-seq --reverse-frag --max-payload\n"
                 " -7          -f 2 -e 2 --wrong-chksum --reverse-frag --max-payload\n"
                 " -8          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload\n"
-                " -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (this is the default)\n\n"
+                " -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (same as --profile aggressive)\n\n"
                 "Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.\n"
                 );
                 exit(ERROR_DEFAULT);
         }
+    }
+
+    if (profile != PROFILE_NONE) {
+        profile_flags_t pf;
+        pf.do_passivedpi = do_passivedpi;
+        pf.do_host = do_host;
+        pf.do_host_removespace = do_host_removespace;
+        pf.do_fragment_http = do_fragment_http;
+        pf.do_fragment_http_persistent = do_fragment_http_persistent;
+        pf.do_fragment_http_persistent_nowait = do_fragment_http_persistent_nowait;
+        pf.do_fragment_https = do_fragment_https;
+        pf.do_fake_packet = do_fake_packet;
+        pf.do_wrong_chksum = do_wrong_chksum;
+        pf.do_wrong_seq = do_wrong_seq;
+        pf.do_block_quic = do_block_quic;
+        pf.do_native_frag = do_native_frag;
+        pf.do_reverse_frag = do_reverse_frag;
+        pf.max_payload_size = max_payload_size;
+        profile_apply(profile, do_blacklist, &pf);
+        do_passivedpi = pf.do_passivedpi;
+        do_host = pf.do_host;
+        do_host_removespace = pf.do_host_removespace;
+        do_fragment_http = pf.do_fragment_http;
+        do_fragment_http_persistent = pf.do_fragment_http_persistent;
+        do_fragment_http_persistent_nowait = pf.do_fragment_http_persistent_nowait;
+        do_fragment_https = pf.do_fragment_https;
+        do_fake_packet = pf.do_fake_packet;
+        do_wrong_chksum = pf.do_wrong_chksum;
+        do_wrong_seq = pf.do_wrong_seq;
+        do_block_quic = pf.do_block_quic;
+        do_native_frag = pf.do_native_frag;
+        do_reverse_frag = pf.do_reverse_frag;
+        max_payload_size = pf.max_payload_size;
     }
 
     if (!http_fragment_size)
@@ -1115,6 +1279,8 @@ int main(int argc, char *argv[]) {
            max_payload_size /* 22 */
           );
 
+    printf("Profile: %s\n", profile_name(profile));
+
     if (do_fragment_http && http_fragment_size > 2 && !do_native_frag) {
         puts("\nWARNING: HTTP fragmentation values > 2 are not fully compatible "
              "with other options. Please use values <= 2 or disable HTTP fragmentation "
@@ -1131,49 +1297,21 @@ int main(int argc, char *argv[]) {
         add_maxpayloadsize_str(max_payload_size);
     finalize_filter_strings();
     puts("\nOpening filter");
-    filter_num = 0;
-
-    if (do_passivedpi) {
-        /* IPv4 only filter for inbound RST packets with ID [0x0; 0xF] */
-        filters[filter_num] = init(
-            filter_passive_string,
-            WINDIVERT_FLAG_DROP);
-        if (filters[filter_num] == NULL)
-            die();
-        filter_num++;
-    }
-
-    if (do_block_quic) {
-        filters[filter_num] = init(
-            FILTER_PASSIVE_BLOCK_QUIC,
-            WINDIVERT_FLAG_DROP);
-        if (filters[filter_num] == NULL)
-            die();
-        filter_num++;
-    }
-
-    /* 
-     * IPv4 & IPv6 filter for inbound HTTP redirection packets and
-     * active DPI circumvention
-     */
-    filters[filter_num] = init(filter_string, 0);
-
-    w_filter = filters[filter_num];
-    filter_num++;
-
-    for (i = 0; i < filter_num; i++) {
-        if (filters[i] == NULL)
-            die();
-    }
+    if (open_filters(do_passivedpi, do_block_quic,
+                     filter_passive_string, filter_string, &w_filter) != 0)
+        die();
     if (debug_exit) {
         printf("Debug Exit\n");
         exit(EXIT_SUCCESS);
     }
     printf("Filter activated, GoodbyeDPI is now running!\n");
+    service_notify_running();
     signal(SIGINT, sigint_handler);
+    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
 
     while (1) {
         if (WinDivertRecv(w_filter, packet, sizeof(packet), &packetLen, &addr)) {
+            reopen_failures = 0;
             debug("Got %s packet, len=%d!\n", addr.Outbound ? "outbound" : "inbound",
                    packetLen);
             should_reinject = 1;
@@ -1554,10 +1692,27 @@ int main(int argc, char *argv[]) {
             }
         }
         else {
-            // error, ignore
-            if (!exiting)
-                printf("Error receiving packet!\n");
-            break;
+            if (exiting)
+                break;
+            reopen_failures++;
+            printf("Error receiving packet! Reopening filters (attempt %d of 3)...\n",
+                   reopen_failures);
+            if (reopen_failures > 3) {
+                printf("Filters keep failing, exiting.\n");
+                break;
+            }
+            resume_reopen = 0;
+            Sleep(500);
+            deinit_all();
+            if (open_filters(do_passivedpi, do_block_quic,
+                             filter_passive_string, filter_string, &w_filter) != 0) {
+                printf("Filter reopen failed.\n");
+            } else {
+                printf("Filters reopened.\n");
+            }
         }
     }
+
+    instance_release(instance_handle);
+    return 0;
 }

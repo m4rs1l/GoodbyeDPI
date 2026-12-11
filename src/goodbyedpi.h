@@ -9,3 +9,5 @@
 
 int main(int argc, char *argv[]);
 void deinit_all();
+void request_shutdown(void);
+void filters_invalidate(void);

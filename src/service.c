@@ -51,17 +51,17 @@ int service_register(int argc, char *argv[])
 void service_main(int argc __attribute__((unused)),
                   char *argv[] __attribute__((unused)))
 {
-    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS; 
-    ServiceStatus.dwCurrentState = SERVICE_RUNNING;
-    ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
+    ServiceStatus.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    ServiceStatus.dwCurrentState = SERVICE_START_PENDING;
+    ServiceStatus.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_POWEREVENT;
     ServiceStatus.dwWin32ExitCode = 0;
     ServiceStatus.dwServiceSpecificExitCode = 0;
     ServiceStatus.dwCheckPoint = 1;
-    ServiceStatus.dwWaitHint = 0;
+    ServiceStatus.dwWaitHint = 30000;
 
-    hStatus = RegisterServiceCtrlHandler(
+    hStatus = RegisterServiceCtrlHandlerEx(
         SERVICE_NAME,
-        (LPHANDLER_FUNCTION)service_controlhandler);
+        (LPHANDLER_FUNCTION_EX)service_controlhandler_ex, NULL);
     if (hStatus == (SERVICE_STATUS_HANDLE)0)
     {
         // Registering Control Handler failed
@@ -77,20 +77,39 @@ void service_main(int argc __attribute__((unused)),
     return;
 }
 
-// Control handler function
-void service_controlhandler(DWORD request)
+void service_notify_running(void)
 {
-    switch(request)
+    if (hStatus == (SERVICE_STATUS_HANDLE)0)
+        return;
+    ServiceStatus.dwCurrentState = SERVICE_RUNNING;
+    ServiceStatus.dwCheckPoint = 0;
+    ServiceStatus.dwWaitHint = 0;
+    SetServiceStatus(hStatus, &ServiceStatus);
+}
+
+// Extended control handler: also receives power events so filters
+// can be reopened when the machine resumes from sleep.
+DWORD WINAPI service_controlhandler_ex(DWORD control, DWORD event_type, LPVOID event_data, LPVOID context)
+{
+    (void)event_data;
+    (void)context;
+    switch (control)
     {
         case SERVICE_CONTROL_STOP:
         case SERVICE_CONTROL_SHUTDOWN:
-            deinit_all();
+            request_shutdown();
             ServiceStatus.dwWin32ExitCode = 0;
             ServiceStatus.dwCurrentState  = SERVICE_STOPPED;
+            break;
+        case SERVICE_CONTROL_POWEREVENT:
+            if (event_type == PBT_APMRESUMEAUTOMATIC)
+                filters_invalidate();
+            break;
         default:
             break;
     }
     // Report current status
-    SetServiceStatus(hStatus, &ServiceStatus);
-    return;
+    if (hStatus != (SERVICE_STATUS_HANDLE)0)
+        SetServiceStatus(hStatus, &ServiceStatus);
+    return NO_ERROR;
 }
