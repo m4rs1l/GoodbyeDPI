@@ -2,10 +2,15 @@
  * System checks (--doctor) and driver unload (--unload-driver).
  * See doctor.h for the contract.
  */
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
 #include <stdio.h>
 #include <string.h>
+#include <winsock2.h>
+#include <iphlpapi.h>
 #include <windows.h>
 #include <winsvc.h>
+#include <ws2tcpip.h>
 #include "doctor.h"
 #include "instance.h"
 
@@ -255,6 +260,64 @@ static void check_security_flags(void)
     }
 }
 
+static void check_dns_servers(void)
+{
+    IP_ADAPTER_ADDRESSES *addrs = NULL;
+    IP_ADAPTER_ADDRESSES *a;
+    ULONG size = 0;
+    DWORD rc;
+
+    rc = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, NULL, &size);
+    if (rc == ERROR_BUFFER_OVERFLOW) {
+        addrs = (IP_ADAPTER_ADDRESSES *)malloc(size);
+        if (addrs)
+            rc = GetAdaptersAddresses(AF_UNSPEC, 0, NULL, addrs, &size);
+    }
+    if (rc != ERROR_SUCCESS || !addrs) {
+        report("INFO", "adapter DNS servers", "could not be enumerated");
+        free(addrs);
+        return;
+    }
+    for (a = addrs; a; a = a->Next) {
+        IP_ADAPTER_DNS_SERVER_ADDRESS *d;
+        char desc[128];
+        char list[512];
+        size_t off = 0;
+
+        if (!a->FirstDnsServerAddress)
+            continue;
+        desc[0] = '\0';
+        WideCharToMultiByte(CP_ACP, 0, a->Description, -1,
+                            desc, sizeof(desc) - 1, NULL, NULL);
+        desc[sizeof(desc) - 1] = '\0';
+        list[0] = '\0';
+        for (d = a->FirstDnsServerAddress; d; d = d->Next) {
+            char ip[64];
+            struct sockaddr *sa = d->Address.lpSockaddr;
+            if (!sa)
+                continue;
+            if (sa->sa_family == AF_INET) {
+                struct sockaddr_in sin4;
+                memcpy(&sin4, sa, sizeof(sin4));
+                inet_ntop(AF_INET, &sin4.sin_addr, ip, sizeof(ip));
+            } else if (sa->sa_family == AF_INET6) {
+                struct sockaddr_in6 sin6;
+                memcpy(&sin6, sa, sizeof(sin6));
+                inet_ntop(AF_INET6, &sin6.sin6_addr, ip, sizeof(ip));
+            }
+            else
+                continue;
+            off += (size_t)snprintf(list + off, sizeof(list) - off,
+                                     "%s%s", off ? ", " : "", ip);
+            if (off >= sizeof(list) - 1)
+                break;
+        }
+        if (list[0])
+            report("INFO", desc, list);
+    }
+    free(addrs);
+}
+
 static void check_instance(const char *instance_name)
 {
     char clean[INSTANCE_NAME_MAX + 1];
@@ -279,6 +342,7 @@ int doctor_run(const char *instance_name)
     check_elevation();
     check_os_version();
     check_security_flags();
+    check_dns_servers();
     check_instance(instance_name);
 
     scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
