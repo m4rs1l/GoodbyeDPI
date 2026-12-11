@@ -29,7 +29,7 @@
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
 
-#define GOODBYEDPI_VERSION "v0.2.3rc3"
+#define GOODBYEDPI_VERSION "v0.2.4rc1"
 
 #define die() do { fflush(stdout); exit(EXIT_FAILURE); } while (0)
 

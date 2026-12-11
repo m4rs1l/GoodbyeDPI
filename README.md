@@ -13,7 +13,7 @@ Download the latest version from the Releases page, unpack the file and run **sa
 
 # Fork notes
 
-This fork keeps the upstream packet handling and command line options, and changes startup, defaults and driver handling:
+This fork keeps the upstream packet handling and command line options, and changes startup, defaults and driver handling. Fork version v0.2.4rc1 is based on upstream v0.2.3rc3 and bundles WinDivert 2.2.2-A:
 
 * Running with no arguments uses the `safe` profile. The previous aggressive default (mode `-9`) now requires `--profile aggressive`.
 * `--profile safe|balanced|aggressive` selects a preset. `safe` enables passive DPI blocking and Host header rewriting only, plus fragmentation and wrong-checksum fake packets for `--blacklist` hosts. `balanced` adds wrong-seq. `aggressive` adds QUIC blocking on top, matching the old `-9` default.
@@ -30,7 +30,7 @@ The upstream project lives at https://github.com/ValdikSS/GoodbyeDPI .
 
 # How to use
 
-Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases) and run.
+Download [latest version from Releases page](https://github.com/m4rs1l/GoodbyeDPI/releases) and run.
 
 ## Supported arguments
 To get relevant information about your version of the program, use the -h (--help) argument at startup.
@@ -152,7 +152,7 @@ The program loads WinDivert driver which uses Windows Filtering Platform to set 
 
 # How to build from source
 
-This project can be built using **GNU Make** and [**mingw**](https://mingw-w64.org). The only dependency is [WinDivert](https://github.com/basil00/Divert).
+This project can be built using **GNU Make** and [**mingw**](https://mingw-w64.org). The only dependency is [WinDivert](https://github.com/basil00/WinDivert) (the release workflow pins version 2.2.2-A by SHA-256).
 
 To build x86 exe run:
 
