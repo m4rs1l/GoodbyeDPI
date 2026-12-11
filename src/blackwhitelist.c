@@ -16,6 +16,7 @@
 #define TRUE 1
 #endif
 #include <stdio.h>
+#include <sys/stat.h>
 #include "goodbyedpi.h"
 #include "utils/uthash.h"
 #include "utils/getline.h"
@@ -62,7 +63,52 @@ static int add_hostname(const char *host) {
     return FALSE;
 }
 
-int blackwhitelist_load_list(const char *filename) {
+typedef struct tracked_file {
+    char *path;
+    time_t mtime;
+} tracked_file_t;
+
+static tracked_file_t *tracked_files = NULL;
+static size_t tracked_count = 0;
+static size_t tracked_cap = 0;
+
+static int stat_mtime(const char *path, time_t *mtime_out)
+{
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return FALSE;
+    *mtime_out = st.st_mtime;
+    return TRUE;
+}
+
+static void track_file(const char *path)
+{
+    size_t i;
+    time_t mtime = 0;
+
+    for (i = 0; i < tracked_count; i++) {
+        if (strcmp(tracked_files[i].path, path) == 0)
+            return;
+    }
+    if (tracked_count == tracked_cap) {
+        size_t new_cap = tracked_cap ? tracked_cap * 2 : 4;
+        tracked_file_t *grown =
+            realloc(tracked_files, new_cap * sizeof(tracked_file_t));
+        if (!grown)
+            return;
+        tracked_files = grown;
+        tracked_cap = new_cap;
+    }
+    tracked_files[tracked_count].path = strdup(path);
+    if (!tracked_files[tracked_count].path)
+        return;
+    if (!stat_mtime(path, &mtime))
+        mtime = 0;
+    tracked_files[tracked_count].mtime = mtime;
+    tracked_count++;
+}
+
+static int load_blacklist_file(const char *filename) {
     char *line = malloc(HOST_MAXLEN + 1);
     size_t linelen = HOST_MAXLEN + 1;
     int cnt = 0;
@@ -90,6 +136,54 @@ int blackwhitelist_load_list(const char *filename) {
     if (!blackwhitelist) return FALSE;
     printf("Loaded %d hosts from file %s\n", cnt, filename);
     fclose(fp);
+    return TRUE;
+}
+
+void blackwhitelist_clear(void)
+{
+    blackwhitelist_record_t *tmp_record, *tmp_record2 = NULL;
+
+    HASH_ITER(hh, blackwhitelist, tmp_record, tmp_record2) {
+        HASH_DEL(blackwhitelist, tmp_record);
+        free((void *)tmp_record->host);
+        free(tmp_record);
+    }
+}
+
+int blackwhitelist_load_list(const char *filename)
+{
+    int ok = load_blacklist_file(filename);
+    if (ok)
+        track_file(filename);
+    return ok;
+}
+
+int blackwhitelist_reload_changed(void)
+{
+    size_t i;
+    int changed = FALSE;
+
+    if (!tracked_count)
+        return FALSE;
+    for (i = 0; i < tracked_count; i++) {
+        struct stat st;
+        if (stat(tracked_files[i].path, &st) != 0)
+            continue;
+        if (st.st_size == 0)
+            continue; /* update in progress, retry next check */
+        if (st.st_mtime != tracked_files[i].mtime)
+            changed = TRUE;
+    }
+    if (!changed)
+        return FALSE;
+
+    blackwhitelist_clear();
+    for (i = 0; i < tracked_count; i++) {
+        time_t mtime = 0;
+        load_blacklist_file(tracked_files[i].path);
+        if (stat_mtime(tracked_files[i].path, &mtime))
+            tracked_files[i].mtime = mtime;
+    }
     return TRUE;
 }
 

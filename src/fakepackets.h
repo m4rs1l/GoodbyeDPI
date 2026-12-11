@@ -1,3 +1,6 @@
+#ifndef FAKEPACKETS_H
+#define FAKEPACKETS_H
+
 extern int fakes_count;
 extern int fakes_resend;
 int send_fake_http_request(const HANDLE w_filter,
@@ -21,3 +24,4 @@ int send_fake_https_request(const HANDLE w_filter,
 int fake_load_from_hex(const char *data);
 int fake_load_from_sni(const char *domain_name);
 int fake_load_random(unsigned int count, unsigned int maxsize);
+#endif /* FAKEPACKETS_H */

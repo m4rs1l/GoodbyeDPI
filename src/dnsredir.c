@@ -144,6 +144,18 @@ static int add_udp_conntrack(const uint32_t srcip[4], const uint16_t srcport,
     udp_connrecord_t *tmp_connrecord = malloc(sizeof(udp_connrecord_t));
     construct_key(srcip, srcport, tmp_connrecord->key, is_ipv6);
 
+    {
+        udp_connrecord_t *existing = NULL;
+        if (check_get_udp_conntrack_key(tmp_connrecord->key, &existing) &&
+            existing) {
+            /* Retransmitted query with the same source port: keep the
+             * existing record and report success, so the caller does
+             * not drop the packet. */
+            existing->time = time(NULL);
+            free(tmp_connrecord);
+            return TRUE;
+        }
+    }
     if (!check_get_udp_conntrack_key(tmp_connrecord->key, NULL)) {
         tmp_connrecord->time = time(NULL);
 
@@ -187,6 +199,7 @@ int dns_is_dns_packet(const char *packet_data, const UINT packet_dataLen, const 
     if (packet_dataLen < 16) return FALSE;
 
     if (outgoing && (ntohs(*(const uint16_t*)(packet_data + 2)) & 0xFA00) == 0 &&
+        ntohs(*(const uint16_t*)(packet_data + 4)) == 1 &&
         (ntohs(*(const uint32_t*)(packet_data + 6))) == 0) {
         return TRUE;
     }

@@ -9,6 +9,8 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <utime.h>
 #include "blackwhitelist.h"
 
 #ifndef TRUE
@@ -72,6 +74,40 @@ int main(void)
     if (blackwhitelist_load_list("no_such_file_9f3b.txt")) {
         failures++;
         printf("FAIL: missing blacklist file must fail to load\n");
+    }
+
+    /* Hot reload: rewrite the fixture, bump its mtime into the
+     * future, and verify the tracked list is refreshed. */
+    {
+        struct stat st;
+        struct utimbuf tb;
+        FILE *fp2 = fopen(file, "w");
+        checks++;
+        if (!fp2) {
+            failures++;
+            printf("FAIL: cannot rewrite fixture file\n");
+        } else {
+            fputs("reloaded.org\n", fp2);
+            fclose(fp2);
+            if (stat(file, &st) == 0) {
+                tb.actime = st.st_atime;
+                tb.modtime = st.st_mtime + 10;
+                utime(file, &tb);
+            }
+            checks++;
+            if (!blackwhitelist_reload_changed()) {
+                failures++;
+                printf("FAIL: reload detects mtime change\n");
+            }
+            CHECK_HOST("reloaded.org", 12, TRUE, "reloaded host matches");
+            CHECK_HOST("example.com", 11, FALSE, "removed host no longer matches");
+            checks++;
+            if (blackwhitelist_reload_changed()) {
+                failures++;
+                printf("FAIL: no-change reload is a no-op\n");
+            }
+        }
+        remove(file);
     }
 
     printf("%d checks, %d failures\n", checks, failures);

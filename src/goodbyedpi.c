@@ -9,6 +9,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <string.h>
+#include <time.h>
 #include <getopt.h>
 #include <in6addr.h>
 #include <ws2tcpip.h>
@@ -23,6 +24,7 @@
 #include "profile.h"
 #include "instance.h"
 #include "doctor.h"
+#include "utils/tls_sni.h"
 
 // My mingw installation does not load inet_pton definition for some reason
 WINSOCK_API_LINKAGE INT WSAAPI inet_pton(INT Family, LPCSTR pStringBuf, PVOID pAddr);
@@ -466,9 +468,10 @@ static int find_header_and_get_info(const char *pktdata, unsigned int pktlen,
 }
 
 /**
- * Very crude Server Name Indication (TLS ClientHello hostname) extractor.
+ * Server Name Indication (TLS ClientHello hostname) extractor.
+ * Tries the structural parser first and falls back to a byte scan.
  */
-static int extract_sni(const char *pktdata, unsigned int pktlen,
+static int extract_sni_scan(const char *pktdata, unsigned int pktlen,
                     char **hostnameaddr, unsigned int *hostnamelen) {
     unsigned int ptr = 0;
     unsigned const char *d = (unsigned const char *)pktdata;
@@ -509,6 +512,20 @@ static int extract_sni(const char *pktdata, unsigned int pktlen,
         ptr++;
     }
     return FALSE;
+}
+
+static int extract_sni(const char *pktdata, unsigned int pktlen,
+                    char **hostnameaddr, unsigned int *hostnamelen) {
+    const unsigned char *name = NULL;
+    unsigned int name_len = 0;
+
+    if (tls_extract_sni((const unsigned char *)pktdata, pktlen,
+                        &name, &name_len)) {
+        *hostnameaddr = (char *)name;
+        *hostnamelen = name_len;
+        return TRUE;
+    }
+    return extract_sni_scan(pktdata, pktlen, hostnameaddr, hostnamelen);
 }
 
 static inline void change_window_size(const PWINDIVERT_TCPHDR ppTcpHdr, unsigned int size) {
@@ -697,6 +714,7 @@ int main(int argc, char *argv[]) {
     char instance_name[INSTANCE_NAME_MAX + 1];
     HANDLE instance_handle = NULL;
     int reopen_failures = 0;
+    time_t next_blacklist_check = 0;
     unsigned int http_fragment_size = 0;
     unsigned int https_fragment_size = 0;
     unsigned int current_fragment_size = 0;
@@ -1310,6 +1328,11 @@ int main(int argc, char *argv[]) {
     SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
 
     while (1) {
+        if (do_blacklist && time(NULL) >= next_blacklist_check) {
+            next_blacklist_check = time(NULL) + 10;
+            if (blackwhitelist_reload_changed())
+                printf("Blacklist reloaded after change on disk\n");
+        }
         if (WinDivertRecv(w_filter, packet, sizeof(packet), &packetLen, &addr)) {
             reopen_failures = 0;
             debug("Got %s packet, len=%d!\n", addr.Outbound ? "outbound" : "inbound",
@@ -1644,8 +1667,13 @@ int main(int argc, char *argv[]) {
                             should_reinject = 0;
 
                         if (do_dns_verb && !should_reinject) {
-                            printf("[DNS] Error handling incoming packet: srcport = %hu, dstport = %hu\n",
-                               ntohs(ppUdpHdr->SrcPort), ntohs(ppUdpHdr->DstPort));
+                            char srcip_str[INET6_ADDRSTRLEN];
+                            if (packet_v4)
+                                inet_ntop(AF_INET, &ppIpHdr->SrcAddr, srcip_str, sizeof(srcip_str));
+                            else
+                                inet_ntop(AF_INET6, ppIpV6Hdr->SrcAddr, srcip_str, sizeof(srcip_str));
+                            printf("[DNS] Error handling incoming packet: %s:%hu -> :%hu\n",
+                                   srcip_str, ntohs(ppUdpHdr->SrcPort), ntohs(ppUdpHdr->DstPort));
                         }
                     }
                 }
@@ -1676,8 +1704,18 @@ int main(int argc, char *argv[]) {
                             should_reinject = 0;
 
                         if (do_dns_verb && !should_reinject) {
-                            printf("[DNS] Error handling outgoing packet: srcport = %hu, dstport = %hu\n",
-                               ntohs(ppUdpHdr->SrcPort), ntohs(ppUdpHdr->DstPort));
+                            char srcip_str[INET6_ADDRSTRLEN];
+                            char dstip_str[INET6_ADDRSTRLEN];
+                            if (packet_v4) {
+                                inet_ntop(AF_INET, &ppIpHdr->SrcAddr, srcip_str, sizeof(srcip_str));
+                                inet_ntop(AF_INET, &ppIpHdr->DstAddr, dstip_str, sizeof(dstip_str));
+                            } else {
+                                inet_ntop(AF_INET6, ppIpV6Hdr->SrcAddr, srcip_str, sizeof(srcip_str));
+                                inet_ntop(AF_INET6, ppIpV6Hdr->DstAddr, dstip_str, sizeof(dstip_str));
+                            }
+                            printf("[DNS] Error handling outgoing packet: %s:%hu -> %s:%hu\n",
+                                   srcip_str, ntohs(ppUdpHdr->SrcPort),
+                                   dstip_str, ntohs(ppUdpHdr->DstPort));
                         }
                     }
                 }
