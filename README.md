@@ -9,11 +9,22 @@ It handles DPI connected using optical splitter or port mirroring (**Passive DPI
 
 # Quick start
 
-* **For Russia**: Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases), unpack the file and run **1_russia_blacklist_dnsredir.cmd** script.
-* For other countries: Download [latest version from Releases page](https://github.com/ValdikSS/GoodbyeDPI/releases), unpack the file and run **2_any_country_dnsredir.cmd**.
+Download the latest version from the Releases page, unpack the file and run **safe.cmd**. If safe mode does not unblock a site, try **aggressive.cmd** or pass `--profile balanced` (see "Fork notes" below). Run **doctor.cmd** when startup fails, it prints what is wrong without changing anything.
 
-These scripts launch GoodbyeDPI in recommended mode with DNS resolver redirection to Yandex DNS on non-standard port (to prevent DNS poisoning).  
-If it works — congratulations! You can use it as-is or configure further.
+# Fork notes
+
+This fork keeps the upstream packet handling and command line options, and changes startup, defaults and driver handling:
+
+* Running with no arguments uses the `safe` profile. The previous aggressive default (mode `-9`) now requires `--profile aggressive`.
+* `--profile safe|balanced|aggressive` selects a preset. `safe` enables passive DPI blocking and Host header rewriting only, plus fragmentation and wrong-checksum fake packets for `--blacklist` hosts. `balanced` adds wrong-seq. `aggressive` adds QUIC blocking on top, matching the old `-9` default.
+* `--doctor` is a read-only check: driver files next to the executable, elevation, states of the `WinDivert`, `WinDivert1.4`, `GoodbyeDPI` and `BFE` services, Secure Boot and memory integrity flags, whether another instance is already running, and each service start type and account (the first questions behind startup errors 1058 and 1326).
+* `--unload-driver` stops and deletes the `WinDivert` and `WinDivert1.4` services. Kernel anti-cheat systems refuse to start games while a packet driver is loaded, so run it (or `unload_driver.cmd`) before playing, and start GoodbyeDPI again afterwards.
+* Starting the same instance twice exits with a message instead of running two competing copies silently. Use `--instance-name <name>` to run a second instance with different settings.
+* Closing the console window, Ctrl+C and service stop all shut the program down through the same clean path.
+* If packet receiving fails, for example after the machine resumes from sleep, the filters are reopened automatically; the program exits only after repeated failures.
+* Release bundles include `safe.cmd`, `aggressive.cmd`, `doctor.cmd`, `unload_driver.cmd`, `service_install.cmd` and `service_remove.cmd`. Keep `goodbyedpi.exe` together with `WinDivert.dll` and the `.sys` file from the same bundle; the driver is loaded from the copy next to the DLL.
+
+The upstream project lives at https://github.com/ValdikSS/GoodbyeDPI .
 
 # How to use
 
@@ -82,6 +93,10 @@ Usage: goodbyedpi.exe [OPTION...]
                           (like file transfers) in already established sessions.
                           May skip some huge HTTP requests from being processed.
                           Default (if set): --max-payload 1200.
+ --profile safe|balanced|aggressive  named preset of the options above (safe is the default with no arguments)
+ --instance-name <name>   lock name for this instance (default: GoodbyeDPI); a second instance needs a different name
+ --doctor                 read-only system check; changes nothing
+ --unload-driver          stop and delete the WinDivert driver services (no instance may be running)
 
 
 LEGACY modesets:
@@ -95,7 +110,7 @@ Modern modesets (more stable, more compatible, faster):
  -6          -f 2 -e 2 --wrong-seq --reverse-frag --max-payload
  -7          -f 2 -e 2 --wrong-chksum --reverse-frag --max-payload
  -8          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload
- -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (this is the default)
+ -9          -f 2 -e 2 --wrong-seq --wrong-chksum --reverse-frag --max-payload -q (same as --profile aggressive)
 
  Note: combination of --wrong-seq and --wrong-chksum generates two different fake packets.
 ```
@@ -109,7 +124,7 @@ Then run the `goodbyedpi.exe` executable without any options. If it works — co
 
 If your provider intercepts DNS requests, you may want to use `--dns-addr` option to a public DNS resolver running on non-standard port (such as Yandex DNS `77.88.8.8:1253`) or configure DNS over HTTPS/TLS using third-party applications.
 
-Check the .cmd scripts and modify it according to your preference and network conditions.
+Check the .cmd scripts and modify them according to your preference and network conditions. If startup fails, run `goodbyedpi.exe --doctor` first; it reports missing driver files, leftover driver services, a disabled Base Filtering Engine and driver blocklist flags before you change anything.
 
 # How does it work
 
