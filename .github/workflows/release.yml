@@ -1,0 +1,70 @@
+name: Release GoodbyeDPI
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.2-A.zip
+  WINDIVERT_NAME: WinDivert-2.2.2-A.zip
+  WINDIVERT_BASENAME: WinDivert-2.2.2-A
+  WINDIVERT_SHA256: 63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: >
+          sudo rm /var/lib/man-db/auto-update &&
+          sudo DEBIAN_FRONTEND=noninteractive XZ_DEFAULTS="-T0" XZ_OPT="-T0" eatmydata
+          apt install -y --no-install-recommends gcc-mingw-w64 zip
+
+      - name: Run unit tests
+        run: |
+          gcc -std=c99 -Wall -Wextra -Werror -I src tests/test_profile.c src/profile.c -o /tmp/test_profile
+          /tmp/test_profile
+          gcc -std=c99 -Wall -Wextra -DHAVE_GETLINE=1 -DHAVE_GETDELIM=1 -I src tests/test_blacklist.c src/blackwhitelist.c -o /tmp/test_blacklist
+          /tmp/test_blacklist
+          gcc -std=c99 -Wall -Wextra -Werror -I src tests/test_tls_sni.c src/utils/tls_sni.c -o /tmp/test_tls_sni
+          /tmp/test_tls_sni
+
+      - name: Download WinDivert
+        run: |
+          curl -fsSLO "${{ env.WINDIVERT_URL }}"
+          (echo "${{ env.WINDIVERT_SHA256 }}  ${{ env.WINDIVERT_NAME }}" | sha256sum -c)
+
+      - name: Unpack WinDivert
+        run: unzip ${{ env.WINDIVERT_NAME }}
+
+      - name: Build x86_64 bundle
+        run: |
+          cd src && make clean && make CPREFIX=x86_64-w64-mingw32- BIT64=1 WINDIVERTHEADERS=../${{ env.WINDIVERT_BASENAME }}/include WINDIVERTLIBS=../${{ env.WINDIVERT_BASENAME }}/x64 -j4
+          mkdir -p ../dist/goodbyedpi-${{ github.ref_name }}-x86_64
+          cp goodbyedpi.exe ../${{ env.WINDIVERT_BASENAME }}/x64/*.{dll,sys} ../dist/goodbyedpi-${{ github.ref_name }}-x86_64/
+          cp ../scripts/*.cmd ../dist/goodbyedpi-${{ github.ref_name }}-x86_64/
+
+      - name: Build x86 bundle
+        run: |
+          cd src && make clean && make CPREFIX=i686-w64-mingw32- WINDIVERTHEADERS=../${{ env.WINDIVERT_BASENAME }}/include WINDIVERTLIBS=../${{ env.WINDIVERT_BASENAME }}/x86 -j4
+          mkdir -p ../dist/goodbyedpi-${{ github.ref_name }}-x86
+          cp goodbyedpi.exe ../${{ env.WINDIVERT_BASENAME }}/x86/*.{dll,sys} ../dist/goodbyedpi-${{ github.ref_name }}-x86/
+          cp ../scripts/*.cmd ../dist/goodbyedpi-${{ github.ref_name }}-x86/
+
+      - name: Zip bundles
+        run: |
+          cd dist && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86_64.zip goodbyedpi-${{ github.ref_name }}-x86_64
+          cd dist && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86.zip goodbyedpi-${{ github.ref_name }}-x86
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' 'Fork release of GoodbyeDPI. See the "Fork notes" section of README.md for what changed.' '' 'Bundles contain goodbyedpi.exe, WinDivert.dll/.sys (2.2.2-A) and the .cmd scripts. Keep the files together.' > release-notes.md
+          gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" --notes-file release-notes.md goodbyedpi-${{ github.ref_name }}-x86_64.zip goodbyedpi-${{ github.ref_name }}-x86.zip
