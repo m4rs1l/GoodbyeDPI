@@ -22,6 +22,7 @@ This fork keeps the upstream packet handling and command line options, and chang
 * Starting the same instance twice exits with a message instead of running two competing copies silently. Use `--instance-name <name>` to run a second instance with different settings.
 * Closing the console window, Ctrl+C and service stop all shut the program down through the same clean path.
 * If packet receiving fails, for example after the machine resumes from sleep, the filters are reopened automatically; the program exits only after repeated failures.
+* Some networks terminate TLS for blocked domains and present their own certificate instead of resetting the connection (browsers report a certificate error, other clients see resets or timeouts). Packet-level desync cannot bypass TLS-terminating interception, because the connection ends at the interceptor. On those networks use an encrypted tunnel (VPN) instead; the profiles in this fork handle plain SNI filtering and passive reset injection.
 * Release bundles include `safe.cmd`, `aggressive.cmd`, `doctor.cmd`, `unload_driver.cmd`, `service_install.cmd` and `service_remove.cmd`. Keep `goodbyedpi.exe` together with `WinDivert.dll` and the `.sys` file from the same bundle; the driver is loaded from the copy next to the DLL.
 
 The upstream project lives at https://github.com/ValdikSS/GoodbyeDPI .
