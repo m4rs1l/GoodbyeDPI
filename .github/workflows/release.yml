@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -59,8 +60,7 @@ jobs:
 
       - name: Zip bundles
         run: |
-          cd dist && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86_64.zip goodbyedpi-${{ github.ref_name }}-x86_64
-          cd dist && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86.zip goodbyedpi-${{ github.ref_name }}-x86
+          cd dist && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86_64.zip goodbyedpi-${{ github.ref_name }}-x86_64 && zip -qr ../goodbyedpi-${{ github.ref_name }}-x86.zip goodbyedpi-${{ github.ref_name }}-x86
 
       - name: Create GitHub Release
         env:
