@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
 
 env:
-  WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.0-D.zip
-  WINDIVERT_NAME: WinDivert-2.2.0-D.zip
-  WINDIVERT_BASENAME: WinDivert-2.2.0-D
-  WINDIVERT_SHA256: 1d461cfdfa7ba88ebcfbb3603b71b703e9f72aba8aeff99a75ce293e6f89d2ba
+  WINDIVERT_URL: https://reqrypt.org/download/WinDivert-2.2.2-A.zip
+  WINDIVERT_NAME: WinDivert-2.2.2-A.zip
+  WINDIVERT_BASENAME: WinDivert-2.2.2-A
+  WINDIVERT_SHA256: 63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15
 
 jobs:
   build:
@@ -54,6 +54,8 @@ jobs:
           /tmp/test_profile
           gcc -std=c99 -Wall -Wextra -DHAVE_GETLINE=1 -DHAVE_GETDELIM=1 -I src tests/test_blacklist.c src/blackwhitelist.c -o /tmp/test_blacklist
           /tmp/test_blacklist
+          gcc -std=c99 -Wall -Wextra -Werror -I src tests/test_tls_sni.c src/utils/tls_sni.c -o /tmp/test_tls_sni
+          /tmp/test_tls_sni
 
       - name: Compile x86_64
         run: >
